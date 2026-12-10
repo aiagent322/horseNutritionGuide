@@ -4,6 +4,21 @@ Run from repo root: python3 -I tools/build_questions.py  (stdlib only)."""
 import html, json, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from questions_data import S, V, PAGES
+from qd_sources import S2
+S = {**S, **S2}
+OLD_SLUGS = {p["slug"] for p in PAGES}
+for p in PAGES:
+    p.setdefault("cluster", "Body condition and weight")
+EXTRA = []
+for _mod in ("qd_part1", "qd_part2", "qd_part3", "qd_part4"):
+    try:
+        EXTRA += __import__(_mod).PAGES
+    except ModuleNotFoundError as _ex:
+        if _ex.name != _mod: raise
+PAGES = PAGES + EXTRA
+CLUSTERS = []
+for p in PAGES:
+    if p["cluster"] not in CLUSTERS: CLUSTERS.append(p["cluster"])
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE = "https://horsenutritionguide.com"
@@ -13,7 +28,9 @@ e = lambda t: html.escape(t, quote=True)
 # ---- gates
 for p in PAGES:
     assert len(p["title"]) <= 60, ("title", p["slug"], len(p["title"]))
-    assert 70 <= len(p["meta"]) <= 160, ("meta", p["slug"], len(p["meta"]))
+    lo = 70 if p["slug"] in OLD_SLUGS else 120
+    assert lo <= len(p["meta"]) <= 160, ("meta", p["slug"], len(p["meta"]))
+    assert p["slug"] not in [x["slug"] for x in PAGES if x is not p], ("dup", p["slug"])
     for q, paras, keys in p["qa"]:
         for k in keys: assert k in S, k
         txt = " ".join(paras)
@@ -21,6 +38,10 @@ for p in PAGES:
             pass
         assert not re.search(r"\$\d", txt), ("price", p["slug"])
     for v in p["videos"]: assert v in V, v
+    for rs, _t in p["related"]:
+        rs = rs.lstrip("/")
+        assert rs == "what-to-feed-ems-horse" or rs in [x["slug"] for x in PAGES], ("related", p["slug"], rs)
+    assert len(p["qa"]) >= 5, ("few qa", p["slug"])
 
 CSS = """
     .qa-hero { background:linear-gradient(135deg,#1C3A2F,#2D5C47); padding:44px 20px 36px; }
@@ -108,7 +129,7 @@ pub = {"@type": "Organization", "name": "HorseNutritionGuide.com", "url": BASE}
 def page_html(p):
     url = f"{BASE}/questions/{p['slug']}"
     art = {"@context": "https://schema.org", "@type": "Article", "headline": p["h1"], "description": p["meta"],
-           "url": url, "dateModified": DATE, "publisher": pub}
+           "url": url, "dateModified": p.get("date", DATE), "publisher": pub}
     faq = {"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [
         {"@type": "Question", "name": q, "acceptedAnswer": {"@type": "Answer", "text": " ".join(paras)}}
         for q, paras, _ in p["qa"]]}
@@ -135,23 +156,27 @@ def page_html(p):
     out += '  <div class="qa-section" id="not-covered">\n    <h2>What the sources do not cover</h2>\n    <ul>\n'
     out += "".join("      <li>%s</li>\n" % e(g) for g in p["gaps"]) + '    </ul>\n  </div>\n'
     out += '  <div class="qa-section" id="related">\n    <h2>Related</h2>\n    <ul>\n'
-    out += "".join('      <li><a href="/%s">%s</a></li>\n' % (("what-to-feed-ems-horse" if s == "what-to-feed-ems-horse" else "questions/" + s), e(t)) for s, t in p["related"]) + '    </ul>\n  </div>\n'
-    out += '  <div class="callout-amber">Educational summary of published extension and veterinary references, last reviewed %s. It is not veterinary advice. Ask your veterinarian or an equine nutritionist about your horse.</div>\n' % DATE
+    out += "".join('      <li><a href="/%s">%s</a></li>\n' % (("what-to-feed-ems-horse" if s.lstrip("/") == "what-to-feed-ems-horse" else "questions/" + s), e(t)) for s, t in p["related"]) + '    </ul>\n  </div>\n'
+    out += '  <div class="callout-amber">Educational summary of published extension and veterinary references, last reviewed %s. It is not veterinary advice. Ask your veterinarian or an equine nutritionist about your horse.</div>\n' % p.get("date", DATE)
     out += '</main>\n' + FOOT
     return out
 
 def hub_html():
     url = f"{BASE}/questions"
     title = "Horse Nutrition Questions and Answers"
-    meta = "Source-backed horse nutrition answers from university extension and veterinary references, with related videos. Starting with body condition and weight."
-    assert len(title) <= 60 and 70 <= len(meta) <= 160
+    meta = "Source-backed horse nutrition answers from university extension and veterinary references: feeding basics, water, minerals, protein, hay, pasture, gut health."
+    assert len(title) <= 60 and 120 <= len(meta) <= 160, len(meta)
     coll = {"@context": "https://schema.org", "@type": "CollectionPage", "name": title, "url": url, "description": meta, "publisher": pub}
     out = HEAD.format(title=title, meta=e(meta), url=url, ld=ld(coll), css=CSS)
-    out += '<div class="qa-hero"><div class="container">\n  <h1>Horse Nutrition Questions and Answers</h1>\n  <p>Each answer names the extension or veterinary reference it comes from, and each page says what its sources do not cover.</p>\n</div></div>\n<main class="qa-body">\n  <a href="/" class="back-link">&#8592; Back to Feed Decoder</a>\n  <div class="qa-section">\n    <h2>Body condition and weight</h2>\n'
-    for p in PAGES:
+    out += '<div class="qa-hero"><div class="container">\n  <h1>Horse Nutrition Questions and Answers</h1>\n  <p>Each answer names the extension or veterinary reference it comes from, and each page says what its sources do not cover.</p>\n</div></div>\n<main class="qa-body">\n  <a href="/" class="back-link">&#8592; Back to Feed Decoder</a>\n'
+    out += '  <p class="qa-src">%d questions on %d pages.</p>\n' % (sum(len(x["qa"]) for x in PAGES), len(PAGES))
+    for cl in CLUSTERS:
+      out += '  <div class="qa-section">\n    <h2>%s</h2>\n' % e(cl)
+      for p in [x for x in PAGES if x["cluster"] == cl]:
         out += '    <a class="hub-card" href="/questions/%s"><strong>%s</strong><span>%d questions: %s</span></a>\n' % (
             p["slug"], e(p["h1"]), len(p["qa"]), e("; ".join(q for q, _, _ in p["qa"][:2])))
-    out += '  </div>\n  <div class="callout-amber">Educational summaries of published references. Not veterinary advice.</div>\n</main>\n' + FOOT
+      out += '  </div>\n'
+    out += '  <div class="callout-amber">Educational summaries of published references. Not veterinary advice.</div>\n</main>\n' + FOOT
     return out
 
 os.makedirs(os.path.join(ROOT, "questions"), exist_ok=True)
