@@ -16,6 +16,11 @@ for _mod in ("qd_part1", "qd_part2", "qd_part3", "qd_part4"):
     except ModuleNotFoundError as _ex:
         if _ex.name != _mod: raise
 PAGES = PAGES + EXTRA
+from qd_videos import V2, PV
+V = {**V, **V2}
+for _p in PAGES:
+    for _v in PV.get(_p["slug"], []):
+        if _v not in _p["videos"]: _p["videos"].append(_v)
 CLUSTERS = []
 for p in PAGES:
     if p["cluster"] not in CLUSTERS: CLUSTERS.append(p["cluster"])
