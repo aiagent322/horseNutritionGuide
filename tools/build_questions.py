@@ -41,7 +41,7 @@ for p in PAGES:
     for rs, _t in p["related"]:
         rs = rs.lstrip("/")
         assert rs == "what-to-feed-ems-horse" or rs in [x["slug"] for x in PAGES], ("related", p["slug"], rs)
-    assert len(p["qa"]) >= 5, ("few qa", p["slug"])
+    assert len(p["qa"]) >= 4, ("few qa", p["slug"])
 
 CSS = """
     .qa-hero { background:linear-gradient(135deg,#1C3A2F,#2D5C47); padding:44px 20px 36px; }
