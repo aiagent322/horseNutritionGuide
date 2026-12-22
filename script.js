@@ -268,6 +268,7 @@ const SIGNALS = {
   protein: [
     'soybean meal', 'canola meal', 'linseed meal', 'cottonseed meal', 'sunflower meal',
     'corn gluten', 'brewers grain', 'distillers', 'ddgs',
+    'heat-processed soybean', 'heat processed soybean', 'extruded soybean', 'roasted soybean', 'full fat soybean', 'ground soybean',
     'lysine', 'l-lysine', 'dl-methionine', 'methionine', 'threonine', 'l-threonine'
   ],
   // Sugar and palatability sources
@@ -566,8 +567,12 @@ function termRe(term) {
   }
   return _termReCache[term];
 }
+// Byproducts that carry a grain's name but are not a grain/starch source (see categorizeIngredient)
+const NOT_GRAIN_RE = /\bwheat\s+(?:middlings?|bran|germ|mill\s*run|straw)\b|\bcorn\s+(?:distillers?|gluten|bran|oil|syrup|cobs?)\b|\b(?:oat|barley)\s+(?:hulls?|straw|fiber)\b/g;
+
 function detectSignals(text, group, raw) {
-  const lower = textLower(text);
+  let lower = textLower(text);
+  if (group === 'grainStarch') lower = lower.replace(NOT_GRAIN_RE, ' ');
   const found = SIGNALS[group].filter(term => termRe(term).test(lower));
   return raw ? found : dropSubterms(found);
 }
@@ -1057,6 +1062,15 @@ function classifyFeedType(text, meta) {
     });
   }
 
+  // ── Very high crude protein: balancer-style product even when the label text does not say so
+  if (!types.some(t => t.label === 'Ration Balancer') && an.protein && an.protein.value >= 28) {
+    types.push({
+      label: 'Likely Ration Balancer',
+      confidence: 'medium',
+      reason: `Crude protein is ${an.protein.value}%. Protein this high is typical of a ration balancer, which is fed in small amounts alongside forage. Check the feeding directions to confirm the rate.`
+    });
+  }
+
   // ── Forage / hay-replacer products: first ingredient is a forage and the list has no grains
   const ingListFT = ingSectionRaw ? splitIngredientList(ingSectionRaw) : [];
   const catsFT    = ingListFT.map(categorizeIngredient);
@@ -1289,7 +1303,7 @@ function categorizeIngredient(ing) {
   if (/cereal grain|grain product/.test(i))                         return 'starch';
 
   // ── Protein meals
-  if (/soybean meal|canola meal|linseed meal|cottonseed meal|sunflower meal/.test(i)) return 'protein';
+  if (/soybean meal|canola meal|linseed meal|cottonseed meal|sunflower meal|(?:heat[- ]processed|extruded|roasted|full[- ]fat|ground) soybeans?\b/.test(i)) return 'protein';
 
   // ── Fat sources
   if (/\boil\b|vegetable fat|animal fat|tallow|flaxseed|linseed|stabilized fat/.test(i)) return 'fat';
@@ -1560,7 +1574,9 @@ function buildIntroSummary(text, analysis, feedTypes, feedForm, fiberFound, grai
     const fiberNames = (fiberFound || []).slice(0, 2).join(' and ');
     let fiberSentence = `The energy in this feed comes primarily from <strong>digestible fiber</strong>`;
     if (fiberNames) fiberSentence += ` — specifically ${fiberNames}`;
-    fiberSentence += `. This means the horse's hindgut microbes do the work of fermenting the feed into usable energy, rather than a rapid glucose spike from grain digestion.`;
+    fiberSentence += nscVal !== null && nscVal >= 15
+      ? `. Even so, NSC (sugar + starch) is <strong>${nscVal}%</strong>, so this is not a low-starch feed. Check with your veterinarian before feeding it to a horse with metabolic concerns.`
+      : `. This means the horse's hindgut microbes do the work of fermenting the feed into usable energy, rather than a rapid glucose spike from grain digestion.`;
     if (hasBeetPulp) fiberSentence += ' Beet pulp is one of the safest energy sources for horses with metabolic concerns — low glycemic impact, highly digestible, and gut-friendly.';
     sentences.push(fiberSentence);
   } else if (grainLead) {
@@ -1803,7 +1819,7 @@ function decodeLabel(rawText) {
         }
         return html;
       })()
-      : 'No recognized protein ingredients detected. Check that the ingredient list was included.';
+      : 'No concentrated protein source (such as soybean meal) was found in the ingredient list. Forages like alfalfa and grass also supply protein — see the Crude Protein figure on the label.';
 
   // ── Fiber
   const gaFiberMsg = !hasIngList && analysis.fiber ? (() => {
@@ -2527,7 +2543,11 @@ function decodeLabel(rawText) {
       // Full label path — build from ingredient signals + analysis
 
       // Energy character
-      if (fiberFound.length >= 2 && grainFound.length <= 1) {
+      const listedNsc = analysis.nsc ? analysis.nsc.value
+        : (analysis.starch && analysis.sugar ? analysis.starch.value + analysis.sugar.value : null);
+      if (fiberFound.length >= 2 && grainFound.length <= 1 && listedNsc !== null && listedNsc >= 15) {
+        sentences.push(`The ingredient list is fiber-led (${fiberFound.slice(0,2).join(', ')}), but NSC (sugar + starch) is <strong>${listedNsc}%</strong>, so this is not a low-starch feed.`);
+      } else if (fiberFound.length >= 2 && grainFound.length <= 1) {
         sentences.push(`Energy comes primarily from <strong>digestible fiber</strong> (${fiberFound.slice(0,2).join(', ')}) — a hindgut-friendly approach that produces less risk of starch overload compared to grain-forward feeds.`);
       } else if (grainFound.length >= 2 && fiberFound.length <= 1) {
         sentences.push(`Energy comes primarily from <strong>grain and starch</strong> (${grainFound.slice(0,2).join(', ')}) — quick-burning energy appropriate for working horses but not ideal for horses with metabolic conditions.`);
@@ -2667,6 +2687,30 @@ function populateAnalysisGuide() {
 // ─────────────────────────────────────────────
 // DOM: RENDER DECODER OUTPUT
 // ─────────────────────────────────────────────
+// True when the text carries something we can actually read: an ingredient list, analysis numbers,
+// or at least two recognized feed ingredients. Anything else gets no breakdown.
+function looksLikeFeedLabel(text) {
+  if (hasIngredientList(text) || Object.keys(extractAnalysis(text)).length) return true;
+  const hits = ['fiberEnergy', 'grainStarch', 'fat', 'protein', 'sugar']
+    .reduce((all, group) => all.concat(detectSignals(text, group)), []);
+  return new Set(hits).size >= 2;
+}
+
+function showNotALabel(show) {
+  let msg = document.getElementById('notLabelMsg');
+  if (!msg) {
+    if (!show) return;
+    msg = document.createElement('p');
+    msg.id = 'notLabelMsg';
+    msg.setAttribute('role', 'alert');
+    msg.style.cssText = 'color:#8a3b12;font-weight:600;margin:12px 0;';
+    msg.textContent = 'We could not find an ingredient list or guaranteed analysis in that text. Paste the INGREDIENTS and GUARANTEED ANALYSIS sections from the feed tag, or pick a feed from the list.';
+    const btn = document.getElementById('decodeBtn');
+    btn.parentNode.insertBefore(msg, btn.nextSibling);
+  }
+  msg.style.display = show ? 'block' : 'none';
+}
+
 function renderOutput(result) {
   // Clear stale status messages
   const libStatus = document.getElementById('libraryStatusMsg');
@@ -2745,6 +2789,18 @@ document.addEventListener('DOMContentLoaded', function () {
       setTimeout(() => { feedInput.style.borderColor = ''; }, 2000);
       return;
     }
+    if (!looksLikeFeedLabel(text)) {
+      output.style.display = 'none';
+      output.classList.remove('visible');
+      ['shareBlock', 'shareCard', 'introSummaryBlock', 'horseSummaryBlock'].forEach(function (id) {
+        const el = document.getElementById(id);
+        if (el) el.style.display = 'none';
+      });
+      showNotALabel(true);
+      return;
+    }
+    showNotALabel(false);
+    output.style.display = '';
     const result = decodeLabel(text);
     renderOutput(result);
   });
@@ -2758,6 +2814,7 @@ document.addEventListener('DOMContentLoaded', function () {
   clearBtn.addEventListener('click', function () {
     // Clear textarea
     feedInput.value = '';
+    showNotALabel(false);
 
     // Hide output + share block
     output.style.display = 'none';
@@ -3539,7 +3596,7 @@ document.addEventListener('DOMContentLoaded', function () {
           const el    = document.getElementById('oc-horse-summary');
           if (!block || !el) return;
 
-          if (hasAnySelection && rawText.trim().length > 20) {
+          if (hasAnySelection && rawText.trim().length > 20 && looksLikeFeedLabel(rawText)) {
             el.innerHTML = buildHorseSummary(profile, null, rawText);
             block.style.display = 'block';
             // Scroll to it
